@@ -1,0 +1,62 @@
+name: Build and Push NFD Image
+run-name: Publish node-feature-discovery:${{ inputs.image_tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 镜像 tag
+        required: true
+        default: multicloud-dev
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-nfd-${{ inputs.image_tag }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      TCR_REGISTRY: ${{ vars.TCR_REGISTRY || 'krccr.ccs.tencentyun.com' }}
+      TCR_NAMESPACE: ${{ vars.TCR_NAMESPACE || 'yimtune' }}
+      IMAGE_TAG: ${{ inputs.image_tag }}
+    steps:
+      - name: Validate image tag
+        run: |
+          if [[ ! "$IMAGE_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
+            echo "::error::Invalid image tag"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Log in to Tencent Cloud Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.TCR_REGISTRY }}
+          username: ${{ secrets.TCR_USERNAME }}
+          password: ${{ secrets.TCR_PASSWORD }}
+
+      - name: Build and push to Docker Hub and TCR
+        run: |
+          docker buildx build --push --platform linux/amd64,linux/arm64 \
+            --file Dockerfile.operand --target minimal \
+            --build-arg VERSION="$IMAGE_TAG" \
+            --build-arg HOSTMOUNT_PREFIX=/host- \
+            --build-arg BUILDER_IMAGE=golang:1.27-trixie \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "docker.io/yimtune/node-feature-discovery:$IMAGE_TAG" \
+            --tag "$TCR_REGISTRY/$TCR_NAMESPACE/node-feature-discovery:$IMAGE_TAG" .
